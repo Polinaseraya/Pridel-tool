@@ -102,22 +102,20 @@ test("the sheet pays the full wall height before its overhang reaches the ground
   assert.ok(!drapeBindings([faces],undefined,roof,at).some(b=>b.face==="ground"));
 });
 
-test("one city sheet crosses two roofs and returns to the street at its accumulated length", () => {
-  const ground=groundSurface([],{angle:0,tilt:1});
-  const blocks=[0,4].map(x=>surfaceMesh(String(x),rect(x,-1,2,2),2,[x+1,0],0,[1,2],0,1));
-  const sheet=drapeBindings(blocks,ground,ground,{x:(-3-.2)*24,y:(-3+.2)*12},1024,true);
-  for(const [name,x,climbed] of [["0/roof",1,2],["ground",3,4],["4/roof",5,6],["ground",7,8]]) {
-    const binding=sheet.find(b=>b.face===name);
-    const point=name==="ground"?[x,.2]:[-.1,.6]; // roof frame uses corners 0,1,2
-    const found=binding?.patches.some(({chart:[a,b,c,d,e,f],polygon})=>{
-      const [u,v]=point;
-      return polygon.every(([s,t],i)=>{
-        const [p,q]=polygon[(i+1)%polygon.length];
-        return (p-s)*(v-t)-(q-t)*(u-s)>=-1e-8;
-      }) && Math.abs(a*u+c*v+e-(x+climbed)*32)<1e-4 && Math.abs(b*u+d*v+f-.2*32)<1e-4;
-    });
-    assert.ok(found,"missing material at "+name+" x="+x);
+test("city folds follow the nearest facade, stay continuous at corners and skip empty spans", async () => {
+  const {facadeBands}=await vite.ssrLoadModule("/src/lib/cityProjection.ts");
+  const wall=(left,right,y0,y1,depth)=>({visible:true,part:"wall",vertices:[{x:left,y:y0,depth},{x:right,y:y1,depth}]});
+  const bands=facadeBands([wall(0,20,0,-10,0),wall(0,10,0,10,5),wall(30,40,0,5,3)]);
+  const at=x=>bands.find(b=>x>b.left && x<b.right);
+  assert.equal(at(5).slope,1);
+  assert.equal(at(15).slope,-.5);
+  assert.equal(at(24).slope,0);
+  for(let i=1;i<bands.length;i++){
+    const a=bands[i-1],b=bands[i],x=b.left;
+    assert.equal(a.right,x);
+    assert.ok(Math.abs((a.slope*x+a.intercept)-(b.slope*x+b.intercept))<1e-8);
   }
+  assert.equal(facadeBands([])[0].slope,0);
 });
 
 test("world rotation preserves length and a wall covers only the part behind it", () => {

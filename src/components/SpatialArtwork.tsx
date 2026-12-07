@@ -48,7 +48,7 @@ export function SpatialArtwork({graphics,scene,angle,tilt,zoom,selected,showMesh
     const model=posedSticker(g,face,angle,tilt),rings=visibleSticker(model.plane,scene);
     return [{g,...model,rings,depth:project(...model.pivot,angle,tilt).depth}];
   }).sort((a,b)=>a.depth-b.depth),[graphics,scene,angle,tilt]);
-  const flat=graphics.find(g=>g.id===selected);
+  const flat=graphics.find(g=>g.id===selected && g.bindings.length);
   const preview=flat && {...flat,pose:flat.pose??initialPose(flat)};
   const support=preview && scene.find(f=>f.key===preview.pose.face);
   return <>{layers.map(({g,chart,rings})=><g key={g.id} data-spatial-art={g.id}>

@@ -250,6 +250,9 @@ export default function App() {
   const [placementAngles,setPlacementAngles]=useState({x:0,y:0,z:0});
   const [includeGround,setIncludeGround] = useState(true);
   const [cityScope,setCityScope] = useState(false);
+  const [fillErased,setFillErased]=useState(false);
+  const [outlineEditor,setOutlineEditor]=useState<string|null>(null);
+  const vertexDrag=useRef<{id:string;piece:number;index:number;pieces:NonNullable<District["footprint"]>;start:Point}|null>(null);
   const [eraserTarget,setEraserTarget] = useState<"houses"|"icons">("houses");
   const [erasedAtoms,setErasedAtoms] = useState<Set<string>>(()=>new Set());
   const iconGesture = useRef<{pointer: number; last: Point; recorded: boolean} | null>(null);
@@ -366,11 +369,12 @@ export default function App() {
 
   const generation=districts.find(d=>!d.footprint && d.generation)?.generation;
   const sites=useMemo(()=>districts.filter(d=>!d.drawn && (!generation || !d.footprint || d.generation===generation)),[districts,generation]);
-  const reserves=useMemo(()=>{
-    const saved=districts.filter(d=>!d.vacant && d.footprint && (d.drawn || d.locked || (generation && d.generation!==generation)));
+  const reservedLots=useMemo(()=>{
+    const saved=districts.filter(d=>d.footprint && (d.vacant || d.drawn || d.locked || (generation && d.generation!==generation)));
     const pieces=saved.flatMap(d=>d.footprint!.map(p=>({...p,district:d})));
-    return layoutBuildings(pieces,saved).buildings.flatMap(b=>streetEnvelope(b.polygon,roadWidth));
+    return layoutBuildings(pieces,saved).buildings.flatMap(b=>streetEnvelope(b.polygon,roadWidth).map(ring=>({ring,vacant:b.district.vacant})));
   },[districts,generation,roadWidth]);
+  const reserves=useMemo(()=>reservedLots.map(lot=>lot.ring),[reservedLots]);
   const voronoi = useMemo(() => cityVoronoi(sites, gridBounds), [sites, gridBounds]);
   const lots = useMemo(() => cityLots(districts, sites, voronoi, roadWidth, floorUnion,reserves), [districts,sites,voronoi,roadWidth,floorUnion,reserves]);
 
@@ -441,7 +445,7 @@ export default function App() {
     return (g:Graphic)=>{
       let sheet=cache.get(g.bindings);
       const range=foldRange(g);
-      const groundState=g.anchor==="ground"?[g.x,g.y,g.rotation,g.width,g.taper,g.reach].join(","):"";
+      const groundState=g.anchor==="ground" || stickerCity(g)?[g.x,g.y,g.rotation,g.width,g.taper,g.reach].join(","):"";
       if (!sheet || sheet.range!==range || sheet.groundState!==groundState) {
         const {anchor,bindings}=resolveDecal(g,referenceScene(g.view));
         sheet={anchor,bindings,range,groundState}; cache.set(g.bindings,sheet);
@@ -545,7 +549,7 @@ export default function App() {
       patch={pins:movePin(pins,grip,{x:pins[grip].x+q.x-p.x,y:pins[grip].y+q.y-p.y})};
     } else if(grip==="move") {
       patch={x:g.x+at.x-start.x,y:g.y+at.y-start.y};
-      if (!g.pose && stickerMode(g)==="wrap") {
+      if (!g.pose && stickerMode(g)==="wrap" && !stickerCity(g)) {
         const point=scenePoint(e.clientX,e.clientY),face=surfaceAt(point);
         if (face && (face.part!=="ground" || g.ground) &&
             (face.part==="ground" || stickerCity(g) || g.anchor==="ground" || face.house===g.anchor.split("/")[0])) {
@@ -792,7 +796,7 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
       if (tool === "area") { setDragStart(gridPt); setDragEnd(gridPt); return; }
       if (tool === "district" && !id) { pushHistory(); addHouseAt(gridPt.x, gridPt.y); return; }
       if (tool === "brush" && !id) { pushHistory(); setIsPainting(true); addHouseAt(gridPt.x, gridPt.y); return; }
-      if (tool === "eraser") { pushHistory(); setIsPainting(true); eraseHouseAt(e); return; }
+      if (tool === "eraser") { pushHistory(); setIsPainting(!fillErased); eraseHouseAt(e); return; }
       if (id && (tool === "district" || tool === "brush")) { setDraggingDistrictId(id); return; }
       const t = e.target as SVGElement;
       if (t.tagName === "svg" || t.id === "bg-rect") { setIsPanning(true); setPanStart({ x: e.clientX - camera.x, y: e.clientY - camera.y }); }
@@ -801,6 +805,28 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
 
   const handlePointerMove = (e: React.PointerEvent) => {
     if (iconGesture.current?.pointer===e.pointerId) { eraseIcons(scenePoint(e.clientX,e.clientY)); return; }
+    if(vertexDrag.current) {
+      const {id,piece,index,pieces,start}=vertexDrag.current;
+      const at=getGridCoords(e), next=pieces.map(p=>{
+        if(p.pieceIdx!==piece)return p;
+        const polygon=p.polygon.map(([x,y],j):[number,number]=>j===index?[x+at.x-start.x,y+at.y-start.y]:[x,y]);
+        return {...p,polygon};
+      });
+      const ring=next.find(p=>p.pieceIdx===piece)!.polygon;
+      if(!simpleFootprint(ring) || ensureCCW(ring)!==ring ||
+          next.some(p=>p.pieceIdx!==piece && PC.intersection([ring],[p.polygon]).length))return;
+      const points=next.flatMap(p=>p.polygon);
+      const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+      const cx=(Math.min(...xs)+Math.max(...xs))/2,cy=(Math.min(...ys)+Math.max(...ys))/2;
+      setDistricts(prev=>prev.map(d=>{
+        if(d.id!==id)return d;
+        const footprint=next.map(({pieceIdx,polygon})=>({pieceIdx,polygon:polygon.map(([x,y]):PCRing[number]=>[
+          cx-(d.offset?.x??0)+(x-cx)/(d.widthScale??1),cy-(d.offset?.y??0)+(y-cy)/(d.depthScale??1)
+        ])}));
+        return {...d,drawn:true,footprint};
+      }));
+      return;
+    }
     if (graphicDrag.current) { dragGraphic(e); return; }
     if (isRotating) {
       const r = rotateStartRef.current;
@@ -840,7 +866,7 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
       if (iconGesture.current?.pointer===e.pointerId) {
         eraseIcons(scenePoint(e.clientX,e.clientY)); iconGesture.current=null;
       }
-      graphicDrag.current = null; moveHouse.current = null;
+      graphicDrag.current = null; vertexDrag.current=null; moveHouse.current = null;
       if (brushStroke.current && brushPointer.current===e.pointerId) {
         const at=scenePoint(e.clientX,e.clientY);
         const end=spatialBrush ? brushPoint(at.x,at.y,depthRef.current,angle,tilt,flow.altitude) : unproject(at.x,at.y,angle,tilt,flow.altitude);
@@ -872,13 +898,13 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
   function eraseHouseAt(e:React.PointerEvent) {
     const hit = document.elementFromPoint(e.clientX,e.clientY)?.closest("[data-house], [data-marker]");
     const id = hit?.getAttribute("data-house") ?? hit?.getAttribute("data-marker");
-    if (id) removeHouse(id);
+    if (id) removeHouse(id,fillErased);
   }
 
-  function removeHouse(id:string) {
+  function removeHouse(id:string, refill=false) {
     // Keep the Voronoi site as an empty lot so that deleting one building
     // cannot annex its land to a neighbour. Settle outstanding contact shifts.
-    setDistricts(prev=>prev.map(d=>{
+    setDistricts(prev=>prev.filter(d=>!refill || d.id!==id).map(d=>{
       const settled=contactOffsets.has(d.id)?{...d,offset:actualOffset(d)}:d;
       return d.id===id?{...settled,vacant:true,locked:false}:settled;
     }));
@@ -1102,7 +1128,8 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
         {tool==="eraser" && <section className="flow-controls"><h4>Что стирать</h4><div className="tool-grid">
           <button aria-pressed={eraserTarget==="houses"} onClick={()=>setEraserTarget("houses")}>Дома</button>
           <button aria-pressed={eraserTarget==="icons"} onClick={()=>setEraserTarget("icons")}>Иконки потока</button>
-        </div></section>}
+        </div>{eraserTarget==="houses" && <label><input type="checkbox" checked={fillErased}
+          onChange={e=>setFillErased(e.target.checked)}/> Заполнять участок соседними домами</label>}</section>}
         {tool==="graphics" && <GraphicPanel placementAngles={placementAngles} setPlacementAngles={setPlacementAngles} lay={laySticker} showMesh={showStickerMesh} setShowMesh={setShowStickerMesh} cityScope={cityScope} setCityScope={setCityScope} includeGround={includeGround} setIncludeGround={setIncludeGround} reproject={reproject} applyCity={art=>place(art)} hasHouses={!!houseShapes.length} mode={mappingMode} setMode={setMappingMode} pending={pendingArt} choose={chooseArt}
           upload={uploadArt} error={graphicError} graphics={graphics} selected={selectedGraphic} undoStart={pushHistory}
           select={id=>{const g=graphics.find(v=>v.id===id); if(g) selectSticker(g); chooseArt(null)}} edit={patch=>setGraphics(prev=>prev.map(g=>g.id===graphicId?{...g,...patch}:g))}
@@ -1151,6 +1178,8 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
         {selectedDistrict && tool === "select" && (
           <div style={{ marginBottom: 16, padding: 12, background: "#fff9c4", borderRadius: 4 }}>
             <h4 style={{ margin: "0 0 8px 0", fontSize: 12 }}>Выбранное здание</h4>
+            <button aria-pressed={outlineEditor===selectedId} onClick={()=>setOutlineEditor(outlineEditor===selectedId?null:selectedId)}>Редактировать основание</button>
+            {outlineEditor===selectedId && <p>Перетаскивайте вершины контура на земле.</p>}
             <button onClick={()=>{pushHistory();removeHouse(selectedDistrict.id)}}>Удалить дом, оставить участок</button>
             <label><input type="checkbox" checked={!!selectedDistrict.locked} onChange={()=>toggleLock(selectedDistrict)}/> Закрепить при генерации</label>
             {([["widthScale","X · Ширина",.2,3,.05],["depthScale","Y · Глубина",.2,3,.05],
@@ -1186,7 +1215,7 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
             <div>Наклон: {tilt.toFixed(2)}</div>
             <input type="range" min="0.5" max="5.0" step="0.1" value={tilt} onChange={(e) => setTilt(Number(e.target.value))} style={{ width: "100%" }} />
           </label>
-          <button onClick={() => { setTilt(0.5); setAngle(45); }} style={{ width: "100%", padding: 6, background: "#2196f3", color: "#fff", border: "none", cursor: "pointer", fontSize: 12 }}>
+          <button aria-pressed={tilt===.5 && angle===45} onClick={() => { setTilt(0.5); setAngle(45); }} style={{ width: "100%", padding: 6, background: "#2196f3", color: "#fff", border: "none", cursor: "pointer", fontSize: 12 }}>
             Вид строго сверху (90°)
           </button>
           <p style={{ margin: "4px 0 0 0", fontSize: 10, color: "#666" }}>Зажми ПКМ и веди мышью, чтобы вращать камеру.</p>
@@ -1203,7 +1232,7 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
             </button>
             {bgImage && (
               <>
-                <button onClick={() => setShowBg(!showBg)} style={{ flex: 1, padding: 6, background: showBg ? "#ce93d8" : "#eee", border: "1px solid #ccc", cursor: "pointer", fontSize: 11 }}>
+                <button aria-pressed={showBg} onClick={() => setShowBg(!showBg)} style={{ flex: 1, padding: 6, background: showBg ? "#ce93d8" : "#eee", border: "1px solid #ccc", cursor: "pointer", fontSize: 11 }}>
                   {showBg ? "Скрыть" : "Показать"}
                 </button>
                 <button onClick={() => setBgImage(null)} style={{ padding: "6px 8px", background: "#ffcdd2", border: "1px solid #ef9a9a", cursor: "pointer", fontSize: 11, fontWeight: "bold" }} title="Удалить">
@@ -1331,7 +1360,7 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
             if(iconGesture.current?.pointer===e.pointerId) iconGesture.current=null;
             if(brushPointer.current===e.pointerId) finishStroke();
           }}
-          onPointerCancel={() => { iconGesture.current=null; graphicDrag.current=null; moveHouse.current = null; finishStroke(); setIsPainting(false); }}
+          onPointerCancel={() => { iconGesture.current=null; graphicDrag.current=null; vertexDrag.current=null; moveHouse.current = null; finishStroke(); setIsPainting(false); }}
           onContextMenu={(e) => e.preventDefault()}
         >
           <defs>
@@ -1386,7 +1415,7 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
                     </g>
                   );
                 })}
-                {reserves.map((ring,i)=><polygon key={"reserved-road-"+i} fill="#95a5a6" points={ring.map(([x,y])=>{
+                {reservedLots.map(({ring,vacant},i)=>!vacant && <polygon key={"reserved-road-"+i} fill="#95a5a6" points={ring.map(([x,y])=>{
                   const p=project(x,y,0,angle,tilt);return p.x+","+p.y;
                 }).join(" ")}/> )}
               </g>
@@ -1471,6 +1500,23 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
             </g>
             {tool==="graphics" && !showStickerMesh && selectedGraphic && !selectedGraphic.pose && stickerMode(selectedGraphic)==="anamorphic" && !pendingArt && anchorFace &&
               <GraphicGizmo graphic={selectedGraphic} face={anchorFace} start={startGrip} />}
+            <g data-editor-only="">
+              {tool==="select" && selectedId && outlineEditor===selectedId && buildings.filter(b=>b.district.id===selectedId).map(b=>{
+                const points=b.polygon.map(([x,y])=>project(x,y,0,angle,tilt));
+                return <g key={b.pieceIdx} data-base-editor="">
+                  <polygon points={points.map(p=>p.x+","+p.y).join(" ")} fill="none" stroke="#3153b6" vectorEffect="non-scaling-stroke" pointerEvents="none"/>
+                  {points.map((p,index)=><circle key={index} data-base-vertex={index} cx={p.x} cy={p.y} r={5/camera.zoom}
+                    fill="white" stroke="#3153b6" strokeWidth={2} vectorEffect="non-scaling-stroke" style={{cursor:"grab"}}
+                    onPointerDown={e=>{
+                      if(e.button!==0)return;
+                      e.stopPropagation();pushHistory();
+                      vertexDrag.current={id:selectedId,piece:b.pieceIdx,index,start:getGridCoords(e),
+                        pieces:buildings.filter(v=>v.district.id===selectedId).map(({pieceIdx,polygon})=>({pieceIdx,polygon}))};
+                      svgRef.current?.setPointerCapture(e.pointerId);
+                    }}/>)}
+                </g>;
+              })}
+            </g>
             <g className="ui-no-export">
               {brushCursor && nibFloor && <g pointerEvents="none" stroke="#38734e" fill="none">
                 <line x1={brushCursor.x} y1={brushCursor.y} x2={nibFloor.x} y2={nibFloor.y} strokeDasharray="3 4"/>
@@ -1488,7 +1534,7 @@ const getGridCoords = (e: React.PointerEvent | React.MouseEvent, z = 0) => {
               {tool === "flowPoints" && projectedStrokes.find(s => s.id === activeStroke)?.points.map((p, i) => {
                 return <circle key={i} cx={p.x} cy={p.y} r={4} fill="white" stroke="#38734e" pointerEvents="none" />;
               })}
-              {!flowTool && tool!=="graphics" && tool!=="pen" && !(tool==="eraser" && eraserTarget==="icons") && districts.filter(d=>!d.footprint && !d.vacant).map((d) => {
+              {!flowTool && tool!=="graphics" && tool!=="pen" && !(tool==="eraser" && eraserTarget==="icons") && districts.filter(d=>!d.footprint && !d.vacant && !(tool==="select" && outlineEditor===d.id)).map((d) => {
                 const proj = project(d.x, d.y, 0, angle, tilt);
                 return (
                   <g

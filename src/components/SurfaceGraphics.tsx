@@ -119,7 +119,10 @@ export function SurfacePrint({ face, graphics, start, meshId, frameId }: { face:
         const screen=new DOMMatrix(face.screen);
         groundPath=free.map(ring=>"M"+ring.map(([x,y])=>{const p=screen.transformPoint({x,y});return p.x+","+p.y;}).join("L")+"Z").join(" ");
       }
-      return <g key={id} data-graphic={g.id} clipPath={region ? "url(#" + id + ")" : undefined}
+      const visibility=patch.polygon && binding.region;
+      return <g key={id} clipPath={visibility?"url(#"+id+"-visible)":undefined}>
+        {visibility && <clipPath id={id+"-visible"}><path d={visibility} clipRule="evenodd" transform={svgMatrix(new DOMMatrix(face.screen))}/></clipPath>}
+        <g data-graphic={g.id} clipPath={region ? "url(#" + id + ")" : undefined}
         pointerEvents={start ? "visiblePainted" : "none"}
         onPointerDown={start ? e => start(e, g, chart, "move") : undefined}>
         {region && <clipPath id={id}>
@@ -129,7 +132,7 @@ export function SurfacePrint({ face, graphics, start, meshId, frameId }: { face:
         </clipPath>}
         {groundPath && <clipPath id={id+"-ground"}><path data-ground-bounds="" d={groundPath} clipRule="evenodd"/></clipPath>}
         {groundPath ? <g clipPath={"url(#"+id+"-ground)"}>{print}</g> : print}
-      </g>;
+      </g></g>;
     }))}</g>;
 }
 
@@ -181,17 +184,18 @@ export function GraphicPanel({ placementAngles,setPlacementAngles,lay,showMesh,s
       <h4>Вращение в пространстве</h4>
       <p>Поверните лист кольцами на сцене или задайте углы. Затем уложите его на поверхность.</p>
       {(["x","y","z"] as const).map(axis=><label key={axis} className="flow-range">Ось {axis.toUpperCase()} <output>{Math.round(angles?.[axis]??0)}°</output>
-        <input aria-label={"Поворот "+axis.toUpperCase()} type="range" min="-180" max="180" step="1" value={angles?.[axis]??0}
+        <input aria-label={"Поворот "+axis.toUpperCase()} disabled={!pending && !selected?.bindings.length} type="range" min="-180" max="180" step="1" value={angles?.[axis]??0}
           onPointerDown={undoStart} onKeyDown={e=>{if(!e.repeat)undoStart()}}
           onChange={e=>{const value=Number(e.target.value);
             if(pending)setPlacementAngles({...placementAngles,[axis]:value});
             else if(selected)edit({pose:{...(selected.pose??initialPose(selected)),[axis]:value}});}}/></label>)}
-      {selected && !pending && <button onClick={()=>{undoStart();if(selected.pose)lay();else edit({pose:initialPose(selected)})}}>
+      {selected && !pending && <button disabled={!selected.bindings.length} onClick={()=>{undoStart();if(selected.pose)lay();else edit({pose:initialPose(selected)})}}>
         {selected.pose?"Уложить на поверхность":"Свободное вращение"}</button>}
     </fieldset>}
     <label>Способ проекции наклейки<select value={mode} onChange={e => setMode(e.target.value as MappingMode)}>
       {Object.entries(modes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
-    <p>{mode==="wrap" ? "Рисунок переходит через рёбра между стенами и крышей." :
+    <p>{mode==="wrap" && cityScope ? "Выберите ракурс. Наклейка огибает видимые фасады. В просветах рисунок пропускается, если отключена проекция на землю." :
+      mode==="wrap" ? "Рисунок переходит через рёбра между стенами и крышей." :
       "С этого ракурса фрагменты на видимых поверхностях складываются в одно изображение."}</p>
     <label>Область наклейки<select value={cityScope ? "city" : "house"} onChange={e=>setCityScope(e.target.value==="city")}>
       <option value="house">Один дом</option><option value="city">Весь город</option></select></label>

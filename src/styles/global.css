@@ -53,7 +53,7 @@ html, body, #root {
 .studio-head h1 { display:flex; align-items:center; gap:9px; margin:0 0 14px; font-size:29px; line-height:1; font-weight:750; letter-spacing:-1.6px; }
 .studio-mark { display:grid; place-items:center; width:29px; height:29px; border-radius:5px; background:var(--signal); transform:rotate(-5deg); font:900 25px/1 Arial,sans-serif; }
 .studio-head nav { display:grid; grid-template-columns:1fr 1fr; background:#e7e9df; padding:3px; border-radius:8px; gap:3px; }
-.studio-panel button:not(.add-swatch):not(.house-swatch button) {
+.studio-panel button:where(:not(.add-swatch):not(.house-swatch button)) {
   font:550 12px/1.25 Inter,"Segoe UI",sans-serif !important; min-height:32px;
   padding:7px 10px !important; border:1px solid var(--rule) !important; border-radius:6px;
   color:var(--ink) !important; background:#fff !important; cursor:pointer;
